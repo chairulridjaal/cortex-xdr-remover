@@ -494,14 +494,14 @@ try {
         $rcBlDeny = Invoke-Main -WorkDir $e4.WorkDir -NoReboot
         Assert-True 'Stage 1 continues cleanly with warning when BitLocker suspend is blocked by policy' ($rcBlDeny -eq 0)
 
-        Set-StubState $e4.StateDir @{ 'regPrefix' = $e4.RegPrefix; 'task.exists' = '1' }
+        Set-StubState $e4.StateDir @{ 'regPrefix' = $e4.RegPrefix; 'task.exists' = '1'; 'bcd.defSafeBoot' = '1' }
         Set-Content -LiteralPath (Join-Path $e4.WorkDir 'safeboot-added.flag') -Value '1'
         Set-TestReg $e4 'HKLM64\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\Schedule' @{ '' = 'Service' }
         Remove-Item -LiteralPath (Join-Path $e4.StateDir 'calls.log') -Force -ErrorAction SilentlyContinue
         Bind-ScriptEnv $e4 $false
-        $rc4b = Invoke-Main -Stage2 -WorkDir $e4.WorkDir; $calls4b = Get-StubCalls $e4.StateDir
-        Assert-True 'Stage 2 outside Safe Mode clears stray task + Schedule without running cleaner or shutdown' (
-            $rc4b -eq 0 -and ((Get-StubState $e4.StateDir)['task.exists'] -eq '0') -and
+        $rc4b = Invoke-Main -Stage2 -WorkDir $e4.WorkDir; $calls4b = Get-StubCalls $e4.StateDir; $st4b = Get-StubState $e4.StateDir
+        Assert-True 'Stage 2 outside Safe Mode clears stray BCD safeboot + task + Schedule without running cleaner or shutdown' (
+            $rc4b -eq 0 -and $st4b['bcd.defSafeBoot'] -eq '0' -and $st4b['task.exists'] -eq '0' -and
             -not (Test-TestReg $e4 'HKLM64\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\Schedule') -and
             @($calls4b | Where-Object { $_.Tool -in @('xdragentcleaner', 'shutdown') }).Count -eq 0)
 
@@ -525,6 +525,20 @@ try {
         Assert-True 'Attempt 3 clears BCD + unregisters task while preserving pre-existing SafeBoot\Schedule' (
             $stEnd['bcd.defSafeBoot'] -eq '0' -and $stEnd['task.exists'] -eq '0' -and
             (Test-TestReg $e4 'HKLM64\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\Schedule'))
+
+        # Repeated BCD lock (2nd failure): keeps recovery task & HALTS auto-reboot instead of looping, then cleans up when Normal boot runs
+        Set-Content -LiteralPath (Join-Path $e4.WorkDir 'bcd-fails.txt') -Value '1'
+        Set-StubState $e4.StateDir @{ 'regPrefix' = $e4.RegPrefix; 'task.exists' = '1'; 'bcd.defSafeBoot' = '1'; 'bcd.curSafeBoot' = '1'; 'fault.bcdedit./deletevalue' = '1:5:Permanent BCD fault' }
+        Remove-Item -LiteralPath (Join-Path $e4.StateDir 'calls.log') -Force -ErrorAction SilentlyContinue
+        Bind-ScriptEnv $e4 $true
+        $null = Invoke-Main -Stage2 -WorkDir $e4.WorkDir
+        $stPerm = Get-StubState $e4.StateDir; $callsPerm = Get-StubCalls $e4.StateDir
+        Assert-True 'Repeated BCD failure keeps recovery task and halts auto-reboot (no shutdown.exe)' (
+            $stPerm['task.exists'] -eq '1' -and @($callsPerm | Where-Object { $_.Tool -eq 'shutdown' }).Count -eq 0)
+        Set-StubState $e4.StateDir @{ 'regPrefix' = $e4.RegPrefix; 'task.exists' = '1'; 'bcd.defSafeBoot' = '0'; 'bcd.curSafeBoot' = '0' }
+        Bind-ScriptEnv $e4 $false
+        $null = Invoke-Main -Stage2 -WorkDir $e4.WorkDir
+        Assert-True 'Subsequent Normal-mode boot after manual BCD clear unregisters lingering recovery task' ((Get-StubState $e4.StateDir)['task.exists'] -eq '0')
 
         Set-TestReg $e4 'HKLM64\SYSTEM\CurrentControlSet\Services\cyserver' @{ DisplayName = 'Cortex XDR' }
         Set-TestReg $e4 'HKLM64\SYSTEM\CurrentControlSet\Services\xdrhealth' @{ DisplayName = 'Cortex XDR' }

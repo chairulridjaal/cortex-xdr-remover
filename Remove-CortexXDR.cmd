@@ -24,9 +24,10 @@ if "%CHOICE%"=="" set "CHOICE=1"
 if /i "%CHOICE%"=="Q" exit /b 0
 if "%CHOICE%"=="2" (
     "%PS64%" -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\Verify-CortexRemoval.ps1"
+    set "VRC=%errorlevel%"
     echo.
     pause
-    exit /b %errorlevel%
+    exit /b %VRC%
 )
 
 echo.
@@ -37,9 +38,11 @@ echo.
 pause
 "%PS64%" -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\Invoke-CortexRemoval.ps1"
 set "RC=%errorlevel%"
+echo.
 if %RC% neq 0 (
-    echo.
     echo Finished with exit code %RC%. See message above.
-    pause
+) else (
+    echo Done. If a reboot was scheduled, save work or wait 20s for automatic restart.
 )
+pause
 exit /b %RC%

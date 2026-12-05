@@ -95,7 +95,6 @@ function Open-RegBase([Microsoft.Win32.RegistryView]$View) {
     if ($script:Cfg.RegOpener) { return (& $script:Cfg.RegOpener $View) }
     [Microsoft.Win32.RegistryKey]::OpenBaseKey($script:Cfg.Hive, $View)
 }
-
 function Use-RegKey([Microsoft.Win32.RegistryView]$View, [string]$SubPath, [scriptblock]$Body) {
     $b = Open-RegBase $View; if (-not $b) { return }
     try {
@@ -104,22 +103,14 @@ function Use-RegKey([Microsoft.Win32.RegistryView]$View, [string]$SubPath, [scri
         if ($rk) { try { & $Body $rk } finally { $rk.Dispose() } }
     } finally { $b.Dispose() }
 }
-
 function Get-FullRegExePath([string]$SubPath, [switch]$Wow32) {
     if ($script:Cfg.RegPrefix) { return "HKCU\$($script:Cfg.RegPrefix)$(if ($Wow32) { 'HKLM32' } else { 'HKLM64' })\$SubPath" }
     if ($Wow32 -and $SubPath -match '^SOFTWARE\\(.*)$') { return "HKLM\SOFTWARE\WOW6432Node\$($Matches[1])" }
     "HKLM\$SubPath"
 }
-
 function Test-RegKey([string]$SubPath, [switch]$Wow32) {
-    $hit = $false; $v = if ($Wow32) { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }
-    $b = Open-RegBase $v; if (-not $b) { return $false }
-    try {
-        $full = if ($script:Cfg.RegPrefix) { "$($script:Cfg.RegPrefix)$(if ($Wow32) { 'HKLM32' } else { 'HKLM64' })\$SubPath" } else { $SubPath }
-        $k = try { $b.OpenSubKey($full, [Microsoft.Win32.RegistryKeyPermissionCheck]::Default, [System.Security.AccessControl.RegistryRights]::QueryValues) } catch { $null }
-        if ($k) { $k.Dispose(); $hit = $true }
-    } finally { $b.Dispose() }
-    $hit
+    $hit = $false; $b = Open-RegBase $(if ($Wow32) { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }); if (-not $b) { return $false }
+    try { $full = if ($script:Cfg.RegPrefix) { "$($script:Cfg.RegPrefix)$(if ($Wow32) { 'HKLM32' } else { 'HKLM64' })\$SubPath" } else { $SubPath }; $k = try { $b.OpenSubKey($full, [Microsoft.Win32.RegistryKeyPermissionCheck]::Default, [System.Security.AccessControl.RegistryRights]::QueryValues) } catch { $null }; if ($k) { $k.Dispose(); $hit = $true } } finally { $b.Dispose() }; $hit
 }
 
 function Find-CortexArtifacts([string]$ActiveWorkDir = '', [switch]$SkipMsiScan, [switch]$SkipInstallerScan) {
@@ -276,38 +267,38 @@ function Test-BitLockerActive([string]$Drive) {
     try { $v = (New-Object -ComObject Shell.Application).NameSpace("$Drive\").Self.ExtendedProperty('System.Volume.BitLockerProtection'); return ($v -in @(1, 3, 4)) } catch { $false }
 }
 
+function Step-CounterFile([string]$Path, [switch]$Reset) {
+    if ($Reset) { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue; return 0 }
+    $n = 1; try { if ((Test-Path -LiteralPath $Path) -and ((Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue) -match '^\s*(\d+)')) { $n = [int]$Matches[1] + 1 }; Set-Content -LiteralPath $Path -Value $n -Encoding ASCII } catch { Write-Host "WARNING updating ${Path}: $($_.Exception.Message)" }; [int]$n
+}
+
 function Invoke-Stage2([string]$ActiveWorkDir, [switch]$SkipReboot) {
     $tx = $false; try { Start-Transcript -Path (Join-Path $ActiveWorkDir 'stage2.log') -Force | Out-Null; $tx = $true } catch {}
+    $spec = $null; $flagPath = Join-Path $ActiveWorkDir 'safeboot-added.flag'
     try {
-        Write-Host "Stage2 started: $(Get-Date)"; $flagPath = Join-Path $ActiveWorkDir 'safeboot-added.flag'
+        Write-Host "Stage2 started: $(Get-Date)"
         if (-not (Test-SafeModeActive)) {
-            Write-Host 'Stage2 invoked outside Safe Mode; clearing stray task without running cleaner or rebooting.'
-            if (Test-Path -LiteralPath $flagPath) { Remove-SafeBootIfOwned $flagPath }
-            $null = Unregister-Stage2Task; return 0
+            Write-Host 'Stage2 invoked outside Safe Mode; clearing stray state without running cleaner or rebooting.'
+            if (Clear-SafeBootBcd $null) { $null = Unregister-Stage2Task; if (Test-Path -LiteralPath $flagPath) { Remove-SafeBootIfOwned $flagPath } }
+            return 0
         }
-        $attemptFile = Join-Path $ActiveWorkDir 'attempt.txt'; $attempt = 1
-        if ((Test-Path -LiteralPath $attemptFile) -and ((Get-Content -LiteralPath $attemptFile -Raw -ErrorAction SilentlyContinue) -match '^\s*(\d+)')) { $attempt = [int]$Matches[1] + 1 }
-        Set-Content -LiteralPath $attemptFile -Value $attempt -Encoding ASCII
-        $spec = $null; if (Test-Path -LiteralPath ($sp = Join-Path $ActiveWorkDir 'spec.json')) { try { $spec = Get-Content -LiteralPath $sp -Raw | ConvertFrom-Json } catch { Write-Host "ERROR reading spec.json: $($_.Exception.Message)" } }
+        $attempt = Step-CounterFile (Join-Path $ActiveWorkDir 'attempt.txt')
+        if (Test-Path -LiteralPath ($sp = Join-Path $ActiveWorkDir 'spec.json')) { try { $spec = Get-Content -LiteralPath $sp -Raw | ConvertFrom-Json } catch { Write-Host "ERROR reading spec.json: $($_.Exception.Message)" } }
         try {
             if ($attempt -le 2) {
                 $sf = Join-Path $ActiveWorkDir 'cleaner-started.flag'; $df = Join-Path $ActiveWorkDir 'cleaner-done.flag'; $cl = Join-Path $ActiveWorkDir 'XdrAgentCleaner.exe'
-                if ((Test-Path -LiteralPath $sf) -and -not (Test-Path -LiteralPath $df)) { Write-Host "Skipping XdrAgentCleaner.exe on attempt $attempt (prior run interrupted mid-cleaner)." }
-                elseif (Test-Path -LiteralPath $cl -PathType Leaf) {
-                    Set-Content -LiteralPath $sf -Value '1' -Encoding ASCII; $cRes = Invoke-Native $cl @('--silent', '--log', (Join-Path $ActiveWorkDir 'cleaner.log')); Set-Content -LiteralPath $df -Value '1' -Encoding ASCII
-                    Write-Host "Cleaner exit code: $($cRes.ExitCode)"; if ($cRes.Output) { Write-Host $cRes.Output }
-                } else { throw "Cleaner missing: $cl" }
+                if (Test-Path -LiteralPath $sf) { if (Test-Path -LiteralPath $df) { Write-Host "Skipping XdrAgentCleaner.exe on attempt $attempt (already completed)." } else { Write-Host "Skipping XdrAgentCleaner.exe on attempt $attempt (prior run interrupted mid-cleaner)." } }
+                elseif (Test-Path -LiteralPath $cl -PathType Leaf) { Set-Content -LiteralPath $sf -Value '1' -Encoding ASCII; $cRes = Invoke-Native $cl @('--silent', '--log', (Join-Path $ActiveWorkDir 'cleaner.log')); Set-Content -LiteralPath $df -Value '1' -Encoding ASCII; Write-Host "Cleaner exit code: $($cRes.ExitCode)"; if ($cRes.Output) { Write-Host $cRes.Output } }
+                else { throw "Cleaner missing: $cl" }
                 if ($spec) { Remove-CortexLeftovers $spec $ActiveWorkDir | Out-Host }
             } else { Write-Host "Attempt $attempt exceeds retry limit; skipping cleanup for normal boot recovery." }
         } catch { Write-Host "ERROR: $($_.Exception.Message)" }
         finally {
-            $bcdClean = Clear-SafeBootBcd $spec
-            if ((Get-ObjProp $spec 'AddedSafeBootEntry' $false) -or (Test-Path -LiteralPath $flagPath)) { Remove-SafeBootIfOwned $flagPath }
-            if ($bcdClean) { $null = Unregister-Stage2Task } else { Write-Host 'Keeping CortexRemovalStage2 registered because BCD clear did not succeed yet.' }
-            $rem = Find-CortexArtifacts -ActiveWorkDir $ActiveWorkDir -SkipMsiScan
-            $procs = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.ProcessName -match 'cyserver|cortex|xdrhealth|cytray|cyuserserver' })
-            Write-Host "Final check -> processes: $($procs.Count), services: $(@($rem.ServiceNames).Count)"
-            if (-not $SkipReboot) { $null = Invoke-Native 'shutdown.exe' @('/r', '/t', '30', '/c', 'Cortex XDR removal complete - restarting normally') }
+            $bcdClean = Clear-SafeBootBcd $spec; $bfFile = Join-Path $ActiveWorkDir 'bcd-fails.txt'
+            $bf = if ($bcdClean) { if ((Get-ObjProp $spec 'AddedSafeBootEntry' $false) -or (Test-Path -LiteralPath $flagPath)) { Remove-SafeBootIfOwned $flagPath }; $null = Unregister-Stage2Task; Step-CounterFile $bfFile -Reset } else { Step-CounterFile $bfFile }
+            if (-not $bcdClean) { if ($bf -lt 2) { Write-Host 'Keeping CortexRemovalStage2 registered because BCD clear did not succeed yet.' } else { Write-Host "ERROR: BCD clear failed $bf times; keeping recovery task and halting auto-reboot. Run: bcdedit /deletevalue {current} safeboot" } }
+            try { $rem = Find-CortexArtifacts -ActiveWorkDir $ActiveWorkDir -SkipMsiScan; $procs = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.ProcessName -match 'cyserver|cortex|xdrhealth|cytray|cyuserserver' }); Write-Host "Final check -> processes: $($procs.Count), services: $(@($rem.ServiceNames).Count)" } catch {}
+            if (-not $SkipReboot -and ($bcdClean -or $bf -lt 2)) { $sh = Invoke-Native 'shutdown.exe' @('/r', '/t', '30', '/c', 'Cortex XDR removal complete - restarting normally'); if ($sh.ExitCode -ne 0) { Write-Host "WARNING: reboot command failed ($($sh.ExitCode)): $($sh.Output)" } }
         }
         return 0
     } finally { if ($tx) { try { Stop-Transcript | Out-Null } catch {} } }
@@ -370,7 +361,7 @@ function Invoke-Main {
     }
     $destSelf = [System.IO.Path]::GetFullPath((Join-Path $wd 'Invoke-CortexRemoval.ps1'))
     if ([System.IO.Path]::GetFullPath($script:Cfg.SelfPath) -ine $destSelf) { Copy-Item -LiteralPath $script:Cfg.SelfPath -Destination $destSelf -Force }
-    foreach ($stale in @('cleaner-started.flag', 'cleaner-done.flag')) { Remove-Item -LiteralPath (Join-Path $wd $stale) -Force -ErrorAction SilentlyContinue }
+    foreach ($stale in @('cleaner-started.flag', 'cleaner-done.flag', 'bcd-fails.txt')) { Remove-Item -LiteralPath (Join-Path $wd $stale) -Force -ErrorAction SilentlyContinue }
     Set-Content -LiteralPath (Join-Path $wd 'attempt.txt') -Value '0' -Encoding ASCII
     $sbSub = 'SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\Schedule'; $flagPath = Join-Path $wd 'safeboot-added.flag'
     $sbExists = Test-RegKey $sbSub; $weOwnSafeBoot = (-not $sbExists) -or (Test-Path -LiteralPath $flagPath)
@@ -391,19 +382,21 @@ function Invoke-Main {
             if ($blRes.ExitCode -eq 0) { $blSusp = $true; Write-Host "  Suspended BitLocker on $sysDrive for 2 reboots." -ForegroundColor Yellow }
             else { Write-Host "  Warning: could not suspend BitLocker on $sysDrive; have your 48-digit recovery key ready." -ForegroundColor Yellow }
         }
+        if ($spec.BcdTarget -eq '{current}' -and $currentGuid) { $sRes = Invoke-Native 'bcdedit.exe' @('/bootsequence', $currentGuid, '/addfirst'); if ($sRes.ExitCode -ne 0) { throw "bcdedit /bootsequence $currentGuid failed ($($sRes.ExitCode)): $($sRes.Output)" }; $seqSet = $true }
         $bRes = Invoke-Native 'bcdedit.exe' @('/set', $spec.BcdTarget, 'safeboot', 'minimal'); if ($bRes.ExitCode -ne 0) { throw "bcdedit /set safeboot minimal failed ($($bRes.ExitCode)): $($bRes.Output)" }
         $bcdSet = $true
-        if ($spec.BcdTarget -eq '{current}' -and $currentGuid) { $sRes = Invoke-Native 'bcdedit.exe' @('/bootsequence', $currentGuid, '/addfirst'); if ($sRes.ExitCode -ne 0) { throw "bcdedit /bootsequence $currentGuid failed ($($sRes.ExitCode)): $($sRes.Output)" }; $seqSet = $true }
     } catch {
         Write-Host "Staging failed: $($_.Exception.Message)" -ForegroundColor Red; Remove-Item -LiteralPath $xmlPath -Force -ErrorAction SilentlyContinue
         if ($seqSet -and $currentGuid) { $null = Invoke-Native 'bcdedit.exe' @('/bootsequence', $currentGuid, '/remove') }
-        if ($bcdSet -or $taskReg) { $null = Invoke-Native 'bcdedit.exe' @('/deletevalue', $spec.BcdTarget, 'safeboot') }
+        $bcdClean = if ($bcdSet -or $taskReg) { Clear-SafeBootBcd $spec } else { $true }
         if ($blSusp) { $null = Invoke-Native 'manage-bde.exe' @('-protectors', '-enable', $sysDrive) }
-        if ($taskReg) { $null = Unregister-Stage2Task }
-        if ($weOwnSafeBoot) { Remove-SafeBootIfOwned $flagPath }; return 1
+        if ($taskReg -and $bcdClean) { $null = Unregister-Stage2Task }
+        if ($weOwnSafeBoot -and $bcdClean) { Remove-SafeBootIfOwned $flagPath }
+        if (-not $bcdClean) { Write-Host "CRITICAL: failed to clear safeboot on $($spec.BcdTarget); keeping recovery task." -ForegroundColor Red }
+        return 1
     }
     Write-Host "Staged. Next boot enters Safe Mode automatically; cleanup runs unattended.`nLogs: $wd\stage2.log and cleaner.log" -ForegroundColor Green
-    if (-not $NoReboot) { $null = Invoke-Native 'shutdown.exe' @('/r', '/t', '20', '/c', 'Cortex XDR removal - automatic reboot') }
+    if (-not $NoReboot) { $sdRes = Invoke-Native 'shutdown.exe' @('/r', '/t', '20', '/c', 'Cortex XDR removal - automatic reboot'); if ($sdRes.ExitCode -ne 0) { Write-Host "Warning: automatic reboot command returned $($sdRes.ExitCode) ($($sdRes.Output)). Please restart manually." -ForegroundColor Yellow } }
     0
 }
 

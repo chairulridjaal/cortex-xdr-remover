@@ -48,6 +48,7 @@ namespace CortexVerifier {
         public BootMode Boot;
         public Pc Pc;
         public byte Attempts;
+        public byte BcdFails;
         public bool CleanerStarted;
         public bool CleanerDone;
         public bool CleanerDetCrash;
@@ -67,7 +68,7 @@ namespace CortexVerifier {
             return PreExistingSB == o.PreExistingSB && HasScheduleKey == o.HasScheduleKey &&
                 HasFlagFile == o.HasFlagFile && HasSpec == o.HasSpec && SpecAddedSB == o.SpecAddedSB &&
                 SpecDamaged == o.SpecDamaged && HasTask == o.HasTask && BcdSafeBoot == o.BcdSafeBoot &&
-                Boot == o.Boot && Pc == o.Pc && Attempts == o.Attempts &&
+                Boot == o.Boot && Pc == o.Pc && Attempts == o.Attempts && BcdFails == o.BcdFails &&
                 CleanerStarted == o.CleanerStarted && CleanerDone == o.CleanerDone &&
                 CleanerDetCrash == o.CleanerDetCrash && BcdFailBudget == o.BcdFailBudget &&
                 HadExistingTask == o.HadExistingTask && S1WeOwnSB == o.S1WeOwnSB &&
@@ -83,7 +84,7 @@ namespace CortexVerifier {
                 h = h * 31 + (HasFlagFile ? 1 : 0); h = h * 31 + (HasSpec ? 1 : 0);
                 h = h * 31 + (SpecAddedSB ? 1 : 0); h = h * 31 + (SpecDamaged ? 1 : 0);
                 h = h * 31 + (HasTask ? 1 : 0); h = h * 31 + (BcdSafeBoot ? 1 : 0);
-                h = h * 31 + (int)Boot; h = h * 31 + (int)Pc; h = h * 31 + Attempts;
+                h = h * 31 + (int)Boot; h = h * 31 + (int)Pc; h = h * 31 + Attempts; h = h * 31 + BcdFails;
                 h = h * 31 + (CleanerStarted ? 1 : 0); h = h * 31 + (CleanerDone ? 1 : 0);
                 h = h * 31 + (CleanerDetCrash ? 1 : 0); h = h * 31 + BcdFailBudget;
                 h = h * 31 + (HadExistingTask ? 1 : 0); h = h * 31 + (S1WeOwnSB ? 1 : 0);
@@ -130,7 +131,7 @@ namespace CortexVerifier {
                 // Start Stage 1
                 var n = ResetLocals(s);
                 n.HadExistingTask = s.HasTask;
-                n.CleanerStarted = false; n.CleanerDone = false; n.Attempts = 0; n.SpecDamaged = false;
+                n.CleanerStarted = false; n.CleanerDone = false; n.Attempts = 0; n.BcdFails = 0; n.SpecDamaged = false;
                 n.Pc = Pc.S1_Copied;
                 yield return Tuple.Create("S1:CopyFiles", n);
                 // Or operator reboots manually while Idle
@@ -315,9 +316,13 @@ namespace CortexVerifier {
                     break;
                 case Pc.S1_Rollback: {
                     var a = ResetLocals(s);
-                    if (s.S1BcdSet || s.S1TaskReg) a.BcdSafeBoot = false;
-                    if (s.S1TaskReg) a.HasTask = false;
-                    if (s.S1WeOwnSB) {
+                    bool bcdClean = true;
+                    if (s.S1BcdSet || s.S1TaskReg) {
+                        if (a.BcdSafeBoot && a.BcdFailBudget > 0) { a.BcdFailBudget--; bcdClean = false; }
+                        else { a.BcdSafeBoot = false; }
+                    }
+                    if (s.S1TaskReg && bcdClean) a.HasTask = false;
+                    if (s.S1WeOwnSB && bcdClean) {
                         if (a.PreExistingSB) a.DeletedPreExistingSB = true;
                         a.HasScheduleKey = false; a.HasFlagFile = false;
                     }
@@ -327,14 +332,21 @@ namespace CortexVerifier {
                 }
                 case Pc.S2_Start: {
                     if (s.Boot == BootMode.Normal) {
-                        // SafeMode guard! Clean flagged SafeBoot + stray task WITHOUT cleaner or reboot
+                        // SafeMode guard! Clears BCD safeboot too before removing task/Schedule
                         var a = ResetLocals(s);
-                        if (a.HasFlagFile) {
-                            if (a.PreExistingSB) a.DeletedPreExistingSB = true;
-                            a.HasScheduleKey = false; a.HasFlagFile = false;
+                        if (a.BcdFailBudget > 0) {
+                            a.BcdFailBudget--;
+                            a.Pc = Pc.Idle; // Keeps task & Schedule until BCD clears cleanly
+                            yield return Tuple.Create("S2:GuardNormalBcdFailKeepTask", a);
+                        } else {
+                            a.BcdSafeBoot = false;
+                            if (a.HasFlagFile) {
+                                if (a.PreExistingSB) a.DeletedPreExistingSB = true;
+                                a.HasScheduleKey = false; a.HasFlagFile = false;
+                            }
+                            a.HasTask = false; a.Pc = Pc.Idle;
+                            yield return Tuple.Create("S2:GuardExitNormalMode", a);
                         }
-                        a.HasTask = false; a.Pc = Pc.Idle;
-                        yield return Tuple.Create("S2:GuardExitNormalMode", a);
                     } else {
                         var a = s;
                         if (a.Attempts < 3) a.Attempts++;
@@ -345,10 +357,10 @@ namespace CortexVerifier {
                 }
                 case Pc.S2_RunningCleaner: {
                     if (s.Attempts <= 2) {
-                        if (s.CleanerStarted && !s.CleanerDone) {
-                            // Skips deterministic-crashing cleaner on attempt 2!
+                        if (s.CleanerStarted) {
+                            // Skips already-completed or mid-crashed cleaner on retry
                             var a = s; a.Pc = Pc.S2_FinallyBcd;
-                            yield return Tuple.Create("S2:SkipCrashingCleaner", a);
+                            yield return Tuple.Create("S2:SkipCleaner", a);
                         } else {
                             var started = s; started.CleanerStarted = true;
                             if (s.CleanerDetCrash) {
@@ -370,17 +382,18 @@ namespace CortexVerifier {
                     var a = s;
                     if (a.BcdFailBudget > 0) {
                         a.BcdFailBudget--;
+                        if (a.BcdFails < 2) a.BcdFails++;
                         a.S2BcdClean = false; a.Pc = Pc.S2_FinallySafeBoot;
                         yield return Tuple.Create("FAULT:BcdDeleteFail", a);
                     } else {
-                        a.BcdSafeBoot = false; a.S2BcdClean = true; a.Pc = Pc.S2_FinallySafeBoot;
+                        a.BcdSafeBoot = false; a.BcdFails = 0; a.S2BcdClean = true; a.Pc = Pc.S2_FinallySafeBoot;
                         yield return Tuple.Create("S2:ClearBcd", a);
                     }
                     break;
                 }
                 case Pc.S2_FinallySafeBoot: {
                     var a = s;
-                    if ((!s.SpecDamaged && s.SpecAddedSB) || s.HasFlagFile) {
+                    if (s.S2BcdClean && ((!s.SpecDamaged && s.SpecAddedSB) || s.HasFlagFile)) {
                         if (a.PreExistingSB) a.DeletedPreExistingSB = true;
                         a.HasScheduleKey = false; a.HasFlagFile = false;
                     }
@@ -396,7 +409,12 @@ namespace CortexVerifier {
                     break;
                 }
                 case Pc.S2_Reboot:
-                    yield return Tuple.Create("S2:ShutdownReboot", DoReboot(s));
+                    if (s.S2BcdClean || s.BcdFails < 2) {
+                        yield return Tuple.Create("S2:ShutdownReboot", DoReboot(s));
+                    } else {
+                        var h = ResetLocals(s); h.Pc = Pc.Idle;
+                        yield return Tuple.Create("S2:HaltSafeModeNoLoop", h);
+                    }
                     break;
             }
         }
