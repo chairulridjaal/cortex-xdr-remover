@@ -89,10 +89,12 @@ exits with a message telling you to use the default mode.
 
 Detected at runtime, not hardcoded:
 
-- the installed product's Add/Remove Programs entry and MSI product code,
+- every matching Add/Remove Programs entry (agent and Health Helper) and the
+  MSI product code used to find related installer keys,
 - related `Installer\UpgradeCodes` and `Installer\UserData\Products` keys,
-- `cyserver` / `xdrhealth` services and their kernel drivers,
-- `Traps` and `Cortex XDR Health Helper` install folders,
+- `cyserver` / `xdrhealth` services and the matching `cyvr*` / `tedr*` /
+  `tdevflt*.sys` driver files,
+- `Traps`, `Cortex XDR`, and `Cortex XDR Health Helper` install folders,
 - `C:\ProgramData\Cyvera` (agent logs and data).
 
 **Not touched:** GlobalProtect, Prisma Access Browser, or any other Palo Alto
@@ -121,6 +123,17 @@ boot, or a reboot that happened before the staged task fired.
 If someone points their AI at this repository, see [AGENTS.md](AGENTS.md).
 It describes the decision tree, the exact detection commands, and the safety
 boundary: only operate on a machine the operator owns or administers.
+
+## Development checks
+
+A read-only regression script parses every PowerShell file (including the
+embedded Stage2) and checks the invariants that have caused bugs before:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ".\tests\RegressionChecks.ps1"
+```
+
+It does not touch the registry, BCD, Task Scheduler or any agent files.
 
 ## License
 

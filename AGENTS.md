@@ -79,6 +79,13 @@ Success looks like: every counter `0`, no pending Safe Mode boot, no leftover
 `CortexRemovalStage2` task. If not, read
 `C:\ProgramData\CortexRemoval\stage2.log` and `cleaner.log`.
 
+After editing any script, run the read-only regression checks (they parse every
+script including the embedded Stage2 and assert the safety invariants):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tests\RegressionChecks.ps1
+```
+
 ## Step 5 — cleanup
 
 Once verified, remove the staging folder:

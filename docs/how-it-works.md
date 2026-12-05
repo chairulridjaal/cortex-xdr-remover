@@ -29,7 +29,8 @@ you want to check the alternatives.
 1. Finds the installed product in the Add/Remove registry keys and extracts
    its MSI product code.
 2. Finds related `Installer\UpgradeCodes` and `Installer\UserData\Products`
-   keys, the install folders, and the running services.
+   keys (across all user SIDs), the install folders, the running services and
+   the matching kernel driver files.
 3. Locates `XdrAgentCleaner.exe` on the machine (or next to the script).
 4. Copies the cleaner and its dependencies into `C:\ProgramData\CortexRemoval`.
 5. Writes `spec.json` (the detected items) and a generic `Stage2.ps1`.
@@ -51,8 +52,10 @@ At the next boot, in Safe Mode:
    authenticate against.
 4. It deletes the registry keys and folders listed in `spec.json`, taking
    ownership first where permissions block deletion.
-5. In a `finally` block it removes the SafeBoot entry it added, runs
-   `bcdedit /deletevalue {default} safeboot`, writes a summary, and reboots.
+5. In a `finally` block it removes the SafeBoot entry it added (tracked in
+   `spec.json` and in an independent marker file), runs
+   `bcdedit /deletevalue {default} safeboot`, checks the exit code, writes a
+   summary, and reboots.
 
 The `finally` block is deliberate: even if the cleaner fails, the machine
 must not be left stuck in Safe Mode.
@@ -61,5 +64,5 @@ must not be left stuck in Safe Mode.
 
 If the password is known, the cleaner can disable self-protection in the
 running session, so there is no need to touch boot configuration. The script
-uses the same detected `spec.json` data to remove leftovers, then asks for one
-reboot to finish.
+uses the same runtime detection data as the staged pass to remove leftovers,
+then asks for one reboot to finish. No `spec.json` is written in this mode.
