@@ -1,0 +1,5 @@
+*.log
+*.exe
+*.dll
+spec.json
+Stage2.ps1
