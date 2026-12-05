@@ -21,19 +21,20 @@ The cleaner ships with agent 8.7+ at:
 C:\Program Files\Palo Alto Networks\Cortex XDR Health Helper\XdrAgentCleaner\
 ```
 
-Copy that whole folder next to the script, or pass `-CleanerPath <path>`.
-Do not download a cleaner from an unofficial source.
+Copy that whole folder next to `Invoke-CortexRemoval.ps1`, or pass
+`-CleanerPath <path>`. Do not download a cleaner from an unofficial source.
 
 ### "Authenticate failed with error (5)" in password mode
 
-The password or one-time code is wrong. Re-run without
-`-UninstallPassword` to use the automatic Safe Mode path.
+The password or one-time code is wrong. Re-run without `-UninstallPassword` to
+use the automatic Safe Mode path.
 
 ### Machine boots into Safe Mode repeatedly
 
-`bcdedit /deletevalue` did not run. Fix it manually, elevated:
+`bcdedit /deletevalue` did not succeed. Fix it manually, elevated:
 
 ```powershell
+bcdedit /deletevalue {current} safeboot
 bcdedit /deletevalue {default} safeboot
 shutdown /r /t 5
 ```
@@ -47,7 +48,7 @@ The boot-time task did not fire. Check `stage2.log`. If it is empty or absent,
 Task Scheduler was unavailable in that Safe Mode variant. Fall back to the
 manual method:
 
-1. Stay in Safe Mode, open an elevated PowerShell.
+1. Stay in Safe Mode, open an elevated 64-bit PowerShell.
 2. Run the staged cleaner directly:
 
 ```powershell
@@ -57,14 +58,16 @@ manual method:
 3. Restore normal boot and reboot:
 
 ```powershell
-bcdedit /deletevalue {default} safeboot
+bcdedit /deletevalue {current} safeboot
 shutdown /r /t 5
 ```
 
 ### BitLocker recovery screen at boot
 
-The operator must enter the recovery key. The staged task will run once the
-OS finishes booting into Safe Mode.
+Stage 1 attempts `manage-bde -protectors -disable <drive> -rc 2` automatically.
+If corporate IT policy blocks suspending BitLocker, Windows will ask for the
+48-digit recovery key once. Enter the key; Stage 2 will run once Windows
+finishes booting into Safe Mode, and normal boot will resume afterward.
 
 ### "No Cortex XDR agent found"
 
@@ -79,7 +82,7 @@ Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*,
 ```
 
 If a Palo Alto product shows up but it isn't Cortex XDR (for example
-GlobalProtect), this tool intentionally leaves it alone.
+GlobalProtect or Prisma Browser), this tool intentionally leaves it alone.
 
 ## Cleaning up after success
 

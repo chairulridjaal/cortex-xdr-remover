@@ -16,17 +16,17 @@ not running: Safe Mode, WinRE, or offline boot.
 The default mode here doesn't ask you to navigate menus. It forces one Safe
 Mode boot and runs the official cleaner automatically as `SYSTEM`.
 
-## What Option A looks like
+## What the automatic mode looks like
 
 ```
 YOU                              NEXT BOOT (automatic, Safe Mode)       FINAL BOOT
 ───                              ────────────────────────────────       ───────────
-run one elevated command    →     SYSTEM task fires at startup     →    normal Windows
+run one command / launcher  →     SYSTEM task fires at startup     →    normal Windows
 detect product & paths           cleaner runs with no password          run Verify
-stage cleaner to ProgramData     registry keys + folders deleted        done
+stage cleaner + self             registry keys + folders deleted        done
 register boot-time task          safeboot setting removed
-set safeboot via bcdedit         machine reboots again
-reboot
+suspend BitLocker (2 reboots)    machine reboots again
+set safeboot via bcdedit & reboot
 ```
 
 You do not need a USB stick, WinRE, or a password. The PC reboots twice and
@@ -34,17 +34,25 @@ finishes on its own.
 
 ## Quick start
 
-1. Copy this whole repository (or at least the `scripts` folder) to the PC.
-2. Open **PowerShell as administrator**.
-3. Run:
+### Option 1 — Double-click launcher (easiest)
+
+1. Download or copy this repository folder to the PC (and extract it if zipped).
+2. Double-click **`Remove-CortexXDR.cmd`**.
+3. Click **Yes** on the administrator UAC prompt, press **Enter** (`[1] Remove Cortex XDR`), and leave the PC alone for a few minutes across its two automatic reboots.
+4. Once back in normal Windows, double-click **`Remove-CortexXDR.cmd`** and pick **`[2]`** to verify everything is clean.
+
+### Option 2 — PowerShell CLI
+
+1. Open **64-bit PowerShell as administrator**.
+2. Run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".\scripts\Invoke-CortexRemoval.ps1"
 ```
 
-4. Leave the machine alone for a few minutes. It will reboot into Safe Mode,
+3. Leave the machine alone for a few minutes. It will reboot into Safe Mode,
    clean the agent, restore normal boot, and reboot again.
-5. Verify:
+4. Verify:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".\scripts\Verify-CortexRemoval.ps1"
@@ -52,6 +60,16 @@ powershell -ExecutionPolicy Bypass -File ".\scripts\Verify-CortexRemoval.ps1"
 
 Expected verify output: all counters `0`, `Pending Safe Mode boot: False`,
 `Leftover boot task: False`.
+
+*(Keep the `scripts\` folder intact when copying — `Verify-CortexRemoval.ps1` and `Get-BootInfo.ps1` share helpers from `Invoke-CortexRemoval.ps1`.)*
+
+## BitLocker note
+
+If BitLocker is active on the OS drive, `Invoke-CortexRemoval.ps1` automatically
+attempts `manage-bde -protectors -disable <drive> -rc 2` before setting Safe
+Mode so BitLocker suspends across the two reboots and resumes automatically on
+return to normal Windows. If corporate IT policy forbids suspending BitLocker,
+have your 48-digit BitLocker recovery key ready before rebooting.
 
 ## The cleaner binary
 
@@ -63,7 +81,7 @@ C:\Program Files\Palo Alto Networks\Cortex XDR Health Helper\XdrAgentCleaner\
 ```
 
 (ships with agent 8.7 and later). If it isn't there, copy that folder's
-contents next to the script, or pass `-CleanerPath <path>`.
+contents next to `Invoke-CortexRemoval.ps1`, or pass `-CleanerPath <path>`.
 
 ## Modes
 
@@ -73,8 +91,9 @@ contents next to the script, or pass `-CleanerPath <path>`.
 | Password / one-time code | `Invoke-CortexRemoval.ps1 -UninstallPassword '...'` | 1 (recommended) | yes |
 | Stage only, inspect before reboot | `Invoke-CortexRemoval.ps1 -NoReboot` | 0 until you reboot | no |
 
-The password mode skips Safe Mode entirely. If the password is wrong, it
-exits with a message telling you to use the default mode.
+The password mode skips Safe Mode and boot-configuration changes entirely. If
+the password is wrong, it exits with a message telling you to use the default
+mode.
 
 ## Options
 
@@ -83,28 +102,32 @@ exits with a message telling you to use the default mode.
 -CleanerPath <path>    use a cleaner binary at a custom location
 -WorkDir <path>        staging folder (default C:\ProgramData\CortexRemoval)
 -UninstallPassword <s> use the known uninstall password / one-time code
+-Stage2                internal boot-time flag invoked by CortexRemovalStage2
 ```
 
 ## What gets removed
 
-Detected at runtime, not hardcoded:
+Detected at runtime via `.NET` Registry APIs, not hardcoded:
 
-- every matching Add/Remove Programs entry (agent and Health Helper) and the
-  MSI product code used to find related installer keys,
-- related `Installer\UpgradeCodes` and `Installer\UserData\Products` keys,
-- `cyserver` / `xdrhealth` services and the matching `cyvr*` / `tedr*` /
-  `tdevflt*.sys` driver files,
+- every matching Add/Remove Programs entry (64-bit and WOW64 32-bit, agent and
+  Health Helper) and MSI product codes used to find related installer keys,
+- related `Installer\UpgradeCodes`, `Installer\UserData\Products`,
+  `Classes\Installer\Products`, and `Classes\Installer\Features` keys,
+- `cyserver` / `xdrhealth` services and matching `cyvr*` / `cyvera*` / `tedr*` /
+  `tdevflt*.sys` driver registrations and files,
 - `Traps`, `Cortex XDR`, and `Cortex XDR Health Helper` install folders,
 - `C:\ProgramData\Cyvera` (agent logs and data).
 
-**Not touched:** GlobalProtect, Prisma Access Browser, or any other Palo Alto
-product. Those are separate applications.
+**Not touched:** GlobalProtect (`PanGPS`, `PanGpd`), Prisma Access Browser,
+Windows system directories, or any other Palo Alto Networks product.
 
 ## Logs and staging
 
 - `C:\ProgramData\CortexRemoval\stage2.log` — the unattended Safe Mode pass
 - `C:\ProgramData\CortexRemoval\cleaner.log` — cleaner output
-- `C:\ProgramData\CortexRemoval\spec.json` — what was detected and removed
+- `C:\ProgramData\CortexRemoval\spec.json` — what was detected and staged
+- `C:\ProgramData\CortexRemoval\Invoke-CortexRemoval.ps1` — staged copy run with `-Stage2`
+- `C:\ProgramData\CortexRemoval\attempt.txt` / `cleaner-*.flag` / `safeboot-added.flag` — crash-recovery & SafeBoot ownership markers
 
 Remove the staging folder once you're satisfied:
 
@@ -114,26 +137,27 @@ Remove-Item 'C:\ProgramData\CortexRemoval' -Recurse -Force
 
 ## If something sticks
 
-See [docs/troubleshooting.md](docs/troubleshooting.md). The most common
-causes are a cleaner binary that wasn't found, a BitLocker recovery prompt at
-boot, or a reboot that happened before the staged task fired.
+See [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## For AI assistants
 
 If someone points their AI at this repository, see [AGENTS.md](AGENTS.md).
 It describes the decision tree, the exact detection commands, and the safety
-boundary: only operate on a machine the operator owns or administers.
+boundary: only operate on a machine the operator owns or is authorized to
+administer.
 
-## Development checks
+## Verification suite
 
-A read-only regression script parses every PowerShell file (including the
-embedded Stage2) and checks the invariants that have caused bugs before:
+A read-only suite parses every script AST, runs an exhaustive state-space BFS
+model checker (`tests/ModelChecker.ps1`) across crash/fault interleavings, and
+executes fault-injected property tests (`tests/FaultInjectionTests.ps1`) against
+isolated hives and compiled Win32 stubs:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".\tests\RegressionChecks.ps1"
 ```
 
-It does not touch the registry, BCD, Task Scheduler or any agent files.
+It does not modify host `HKLM`, BCD, Task Scheduler, or live agent files.
 
 ## License
 

@@ -1,62 +1,45 @@
 <#
 .SYNOPSIS
-    Read-only status check. Safe for anyone to run, elevated or not.
+    Read-only status check. Safe for anyone to run; run elevated to also
+    verify BCD Safe Mode state and the SYSTEM scheduled task.
 #>
-$ErrorActionPreference = 'SilentlyContinue'
+[CmdletBinding()]
+param()
 
-$procs = @(Get-Process |
-    Where-Object { $_.ProcessName -match 'cyserver|cortex|xdrhealth|cytray|cyuserserver' })
-$svcs = @(Get-Service |
-    Where-Object { $_.Name -match 'cyserver|xdrhealth' -or $_.DisplayName -match 'Cortex XDR' })
-$dirs = @(
-    'C:\Program Files\Palo Alto Networks\Traps',
-    'C:\Program Files (x86)\Palo Alto Networks\Traps',
-    'C:\Program Files\Palo Alto Networks\Cortex XDR',
-    'C:\Program Files (x86)\Palo Alto Networks\Cortex XDR',
-    'C:\Program Files\Palo Alto Networks\Cortex XDR Health Helper',
-    'C:\ProgramData\Cyvera'
-) | Where-Object { Test-Path $_ }
-$drivers = @(Get-ChildItem (Join-Path $env:windir 'System32\drivers') |
-    Where-Object { $_.Name -match '^cyv|^cyvera|^tedr|^tdevflt' })
-$uninst = @(Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*,
-                             HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* |
-    Where-Object { $_.DisplayName -match 'Cortex XDR|Traps' -and $_.DisplayName -notmatch 'GlobalProtect|Prisma' })
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
-# Check both entries: a dual-boot machine can have safeboot set somewhere
-# other than the default entry.
-$pendingSafeBoot = $false
+. (Join-Path $PSScriptRoot 'Invoke-CortexRemoval.ps1')
+
+$procs = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.ProcessName -match 'cyserver|cortex|xdrhealth|cytray|cyuserserver' })
+$art = Find-CortexArtifacts -SkipInstallerScan
+
+$pendingSafeBoot = $false; $bcdChecked = $false
 foreach ($entry in @('{default}', '{current}')) {
-    if (bcdedit /enum $entry 2>&1 | Select-String -Pattern 'safeboot') {
-        $pendingSafeBoot = $true
-        break
-    }
+    try {
+        $r = Invoke-Native 'bcdedit.exe' @('/enum', $entry)
+        if ($r.ExitCode -eq 0) { $bcdChecked = $true; if ($r.Output -match '\bsafeboot\b') { $pendingSafeBoot = $true; break } }
+    } catch { break }
 }
+$pendingDisplay = if ($bcdChecked) { [string]$pendingSafeBoot } else { 'Unknown (run elevated to verify BCD)' }
 
-# Get-ScheduledTask can be denied for non-admin users; fall back to schtasks.
-$task = Get-ScheduledTask -TaskName 'CortexRemovalStage2' -ErrorAction SilentlyContinue
-if (-not $task) {
-    $query = & schtasks.exe /query /TN 'CortexRemovalStage2' 2>&1
-    $task = ($LASTEXITCODE -eq 0 -and [string]$query -notmatch 'ERROR')
-}
+$taskState = $null
+try { $ts = New-Object -ComObject Schedule.Service; $ts.Connect(); $null = $ts.GetFolder('\').GetTask('CortexRemovalStage2'); $taskState = $true }
+catch { if ($_.Exception.HResult -eq -2147024894) { $taskState = $false } }
+$taskDisplay = if ($null -ne $taskState) { [string]$taskState } else { 'Unknown (run elevated to verify Task Scheduler)' }
 
-"Processes : $(@($procs).Count)"
-"Services  : $(@($svcs).Count)"
-"Drivers   : $(@($drivers).Count)"
-"Folders   : $(@($dirs).Count)"
-"Add/Remove: $(@($uninst).Count)"
-"Pending Safe Mode boot: $pendingSafeBoot"
-"Leftover boot task: $([bool]$task)"
+"Processes : $($procs.Count)"; "Services  : $(@($art.Services).Count)"; "Drivers   : $(@($art.DriverFiles).Count)"
+"Folders   : $(@($art.Folders).Count)"; "Add/Remove: $(@($art.Products).Count)"
+"Pending Safe Mode boot: $pendingDisplay"; "Leftover boot task: $taskDisplay"
 
-if (-not $procs -and -not $svcs -and -not $drivers -and -not $dirs -and -not $uninst) {
+if ($procs.Count -eq 0 -and @($art.Services).Count -eq 0 -and @($art.DriverFiles).Count -eq 0 -and @($art.Folders).Count -eq 0 -and @($art.Products).Count -eq 0) {
     Write-Host "`nCortex XDR is not present." -ForegroundColor Green
 } else {
     $procs | Select-Object Id, ProcessName | Format-Table -AutoSize
-    $svcs | Select-Object Name, Status | Format-Table -AutoSize
-    $drivers | Select-Object Name | Format-Table -AutoSize
-    $dirs | ForEach-Object { "  $_" }
-    $uninst | Select-Object DisplayName, DisplayVersion | Format-Table -AutoSize
+    $art.Services | Format-Table -AutoSize
+    $art.DriverFiles | ForEach-Object { "  $([System.IO.Path]::GetFileName($_))" }
+    $art.Folders | ForEach-Object { "  $_" }
+    $art.Products | Select-Object DisplayName, DisplayVersion | Format-Table -AutoSize
 }
-
-if ($pendingSafeBoot -or $task) {
-    Write-Host "`nNote: cleanup tooling state is not clean (see the two flags above)." -ForegroundColor Yellow
-}
+if (-not $bcdChecked -or $null -eq $taskState) { Write-Host "`nNote: run from an elevated PowerShell to verify BCD and Task Scheduler status." -ForegroundColor Yellow }
+elseif ($pendingSafeBoot -or $taskState) { Write-Host "`nNote: cleanup tooling state is not clean (see the two flags above)." -ForegroundColor Yellow }
