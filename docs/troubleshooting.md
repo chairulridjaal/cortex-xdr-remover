@@ -93,16 +93,21 @@ even once the process, service, driver, and files are all gone.
 
 This is cosmetic, not protective: nothing is actually running or blocking
 anything. `Verify-CortexRemoval.ps1` reports it ("Stale Security Center
-entry") and, when run elevated, tries to clear it by restarting the `wscsvc`
-service. If it's still there afterward:
+entry"), but cannot clear it for you: `wscsvc`'s own service ACL
+(`sc.exe sdshow wscsvc`) grants Start/Stop to neither
+`BUILTIN\Administrators` nor `NT AUTHORITY\SYSTEM`, only to its own service
+SID, by design, specifically so nothing (not even an elevated admin, and not
+this tool) can force it to restart. `Restart-Service wscsvc` will always fail
+with "Cannot open wscsvc service" for this reason; that failure is expected,
+not a sign anything is broken.
+
+The only practical remedy is a reboot:
 
 ```powershell
-Restart-Service wscsvc
-# or, if that doesn't clear it:
 shutdown /r /t 5
 ```
 
-If a reboot doesn't clear it either, that's a known limitation of this tool,
+If it's still listed after that, that's a known limitation of this tool,
 since it doesn't attempt to unregister the provider directly. That touches
 undocumented WMI/COM internals shared with Windows' own security UI, and
 getting it wrong risks breaking Security Center for everything else on the

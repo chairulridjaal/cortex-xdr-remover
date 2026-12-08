@@ -32,18 +32,13 @@ $taskDisplay = if ($null -ne $taskState) { [string]$taskState } else { 'Unknown 
 # process at runtime. A force-removal (Safe Mode delete) skips the agent's normal uninstall
 # path, so WSC can keep showing a stale "Cortex XDR" provider after everything else is gone.
 # This is cosmetic (nothing is actually running/loaded - see the counters above), not a sign
-# tamper protection survived, but Verify reports and best-effort clears it so it isn't mistaken
-# for one.
+# tamper protection survived. There is no supported way to clear it from here: wscsvc's own
+# service ACL (sc.exe sdshow wscsvc) grants Start/Stop to neither BUILTIN\Administrators nor
+# NT AUTHORITY\SYSTEM, only to its own service SID - by design, so nothing (this tool
+# included) can force a refresh. A reboot is the only practical remedy.
 $wscMatches = $null
 try { $wscMatches = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop | Where-Object { $_.displayName -match 'Cortex|Traps' } | Select-Object -ExpandProperty displayName) } catch {}
 $wscDisplay = if ($null -eq $wscMatches) { 'Unknown (Security Center query unavailable)' } else { [string]($wscMatches.Count -gt 0) }
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-$wscFixed = $null
-if ($wscMatches -and $wscMatches.Count -gt 0 -and $isAdmin) {
-    $null = Invoke-Native 'sc.exe' @('stop', 'wscsvc'); Start-Sleep -Seconds 2; $null = Invoke-Native 'sc.exe' @('start', 'wscsvc'); Start-Sleep -Seconds 2
-    try { $after = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop | Where-Object { $_.displayName -match 'Cortex|Traps' }) } catch { $after = $null }
-    $wscFixed = ($null -ne $after -and $after.Count -eq 0)
-}
 
 "Processes : $($procs.Count)"; "Services  : $(@($art.Services).Count)"; "Drivers   : $(@($art.DriverFiles).Count)"
 "Folders   : $(@($art.Folders).Count)"; "Add/Remove: $(@($art.Products).Count)"
@@ -61,9 +56,5 @@ if ($procs.Count -eq 0 -and @($art.Services).Count -eq 0 -and @($art.DriverFiles
 }
 if (-not $bcdChecked -or $null -eq $taskState) { Write-Host "`nNote: run from an elevated PowerShell to verify BCD and Task Scheduler status." -ForegroundColor Yellow }
 elseif ($pendingSafeBoot -or $taskState) { Write-Host "`nNote: cleanup tooling state is not clean (see the two flags above)." -ForegroundColor Yellow }
-if ($null -eq $wscMatches) { Write-Host "Note: run elevated to verify/clear a stale Security Center entry." -ForegroundColor Yellow }
-elseif ($wscMatches.Count -gt 0) {
-    if ($wscFixed) { Write-Host "Cleared a stale Security Center entry ($($wscMatches -join ', ')) by restarting wscsvc." -ForegroundColor Green }
-    elseif ($isAdmin) { Write-Host "Stale Security Center entry ($($wscMatches -join ', ')) is still present after restarting wscsvc. It is cosmetic (the agent itself is gone - see counters above); a reboot usually clears it, or it may need another pass once the service finishes re-enumerating providers." -ForegroundColor Yellow }
-    else { Write-Host "Stale Security Center entry found ($($wscMatches -join ', ')). Re-run elevated to let Verify attempt to clear it automatically." -ForegroundColor Yellow }
-}
+if ($null -eq $wscMatches) { Write-Host "Note: could not query Security Center to check for a stale entry." -ForegroundColor Yellow }
+elseif ($wscMatches.Count -gt 0) { Write-Host "Stale Security Center entry found ($($wscMatches -join ', ')). The agent itself is gone (see counters above). wscsvc cannot be stopped/restarted by anyone but its own service identity, even elevated, so this can only be cleared by rebooting; if it is still listed after that, it is a known cosmetic limitation of this tool." -ForegroundColor Yellow }
